@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AID 공동집필·협업 허브</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f2f5fa;color:#1b2e5b;font:16px system-ui,sans-serif}main{max-width:420px;margin:10vh auto;padding:24px;background:#fff;border:1px solid #d9e1ef;border-radius:18px}h1{font-size:22px}label{display:block;margin:12px 0}input{width:100%;padding:10px;border:1px solid #8293b0;border-radius:8px;margin-top:6px}button{padding:10px 18px;border:0;border-radius:8px;background:#27417f;color:#fff;font:inherit}button:disabled{opacity:.6}#status{color:#9f1239;min-height:1.5em}
+</style>
+</head>
+<body>
+<main><h1>AID 공동집필·협업 허브</h1>
+<p>승인된 업무용 계정으로 로그인해 주세요.</p>
+<form id="login">
+<label>이메일<input id="email" type="email" autocomplete="username" required></label>
+<label>비밀번호<input id="password" type="password" autocomplete="current-password" required></label>
+<p id="status" role="status"></p>
+<button id="login-button">로그인</button>
+</form></main>
+<script>
+const config = {"url":"https://egwwmhmftixjmvrtivfm.supabase.co","key":"sb_publishable_zz7DgyaZayieo2vKGXhvrw_v6iHfLti"};
+const form = document.getElementById('login');
+const status = document.getElementById('status');
+const button = document.getElementById('login-button');
+const password = document.getElementById('password');
+const storageKey = 'aid-hub-auth-v1';
+
+async function call(path, body, token) {
+    const headers = { apikey: config.key, 'Content-Type': 'application/json' };
+    if (token) headers.Authorization = 'Bearer ' + token;
+    const response = await fetch(config.url + path, { method:'POST', headers, body:JSON.stringify(body) });
+    if (!response.ok) throw new Error('로그인 정보 또는 작업공간 접근 권한을 확인해 주세요.');
+    return response.json();
+}
+async function showWorkspace(session) {
+    const key = await call('/rest/v1/rpc/aid_hub_delivery_key', {}, session.access_token);
+    if (typeof key !== 'string' || !/^[0-9a-f]{64}$/.test(key)) throw new Error('공동 작업공간에 등록된 계정이 아닙니다.');
+    const raw = Uint8Array.from(key.match(/../g), value => parseInt(value, 16));
+    const cryptoKey = await crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['decrypt']);
+    const response = await fetch('/workspace.enc');
+    if (!response.ok) throw new Error('공동 작업공간 파일을 불러오지 못했습니다.');
+    const encrypted = new Uint8Array(await response.arrayBuffer());
+    const plain = await crypto.subtle.decrypt({ name:'AES-GCM', iv:encrypted.slice(0,12) }, cryptoKey, encrypted.slice(12));
+    const stream = new Blob([plain]).stream().pipeThrough(new DecompressionStream('gzip'));
+    const html = await new Response(stream).text();
+    localStorage.setItem(storageKey, JSON.stringify(session));
+    document.open();
+    document.write(html);
+    document.close();
+}
+form.addEventListener('submit', async event => {
+    event.preventDefault();
+    button.disabled = true;
+    status.textContent = '접근 권한을 확인하고 있습니다.';
+    try {
+        const session = await call('/auth/v1/token?grant_type=password', { email:document.getElementById('email').value.trim(), password:password.value });
+        session.expires_at ??= Math.floor(Date.now() / 1000) + session.expires_in;
+        await showWorkspace(session);
+    } catch (error) {
+        status.textContent = error.message;
+    } finally { password.value = ''; button.disabled = false; }
+});
+(async () => {
+    try {
+        const session = JSON.parse(localStorage.getItem(storageKey));
+        if (!session || session.expires_at < Date.now() / 1000 + 60) return;
+        button.disabled = true;
+        await showWorkspace(session);
+    } catch { localStorage.removeItem(storageKey); }
+    finally { button.disabled = false; }
+})();
+</script>
+</body>
+</html>
