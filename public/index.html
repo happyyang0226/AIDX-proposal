@@ -6,7 +6,7 @@
 <title>AID 공동집필·협업 허브</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#f2f5fa;color:#1b2e5b;font:16px system-ui,sans-serif}main{max-width:420px;margin:10vh auto;padding:24px;background:#fff;border:1px solid #d9e1ef;border-radius:18px}h1{font-size:22px}label{display:block;margin:12px 0}input{width:100%;padding:10px;border:1px solid #8293b0;border-radius:8px;margin-top:6px}button{padding:10px 18px;border:0;border-radius:8px;background:#27417f;color:#fff;font:inherit}button:disabled{opacity:.6}#status{color:#9f1239;min-height:1.5em}
-[hidden]{display:none!important}details{margin-top:12px}#reset-tab,#reveal-next{background:#edf2fb;color:#27417f}
+[hidden]{display:none!important}details{margin-top:12px}#reset-tab,#reveal-next,#magic-tab{background:#edf2fb;color:#27417f}
 </style>
 </head>
 <body>
@@ -18,6 +18,11 @@
 <button id="show-password" type="button" aria-pressed="false" style="background:#edf2fb;color:#27417f">비밀번호 표시</button>
 
 <button id="login-button">로그인</button>
+</form><p><button id="magic-tab" type="button">이메일 링크로 로그인</button></p>
+<form id="magic" hidden>
+<label>등록 이메일<input id="magic-email" type="email" autocomplete="email" required></label>
+<button>로그인 링크 보내기</button>
+<details><summary>메일을 열었는데 앱이 안 열릴 때</summary><p>메일 링크를 연 뒤 주소창에 <code>?code=</code>가 보이면, 그 주소를 로그인 링크를 요청한 브라우저의 아래 칸에 붙여넣으세요.</p><label>이동한 주소<input id="magic-return" type="url" autocomplete="off"></label><button id="magic-open" type="button">로그인 완료</button></details>
 </form><p><button id="reset-tab" type="button">비밀번호 재설정</button></p>
 <form id="recovery" hidden><label>등록 이메일<input id="recovery-email" type="email" autocomplete="email" required></label><button>재설정 메일 보내기</button>
 <details><summary>메일 링크가 앱으로 돌아오지 않을 때</summary><p>링크를 연 뒤 주소창에 <code>?code=</code>가 보이면 그 주소를 같은 브라우저의 아래 칸에 붙여넣으세요.</p><label>이동한 주소<input type="url" id="reset-link"></label><button id="exchange" type="button">링크 확인</button></details></form>
@@ -91,12 +96,13 @@ const byId=id=>document.getElementById(id);
 const recoveryStore='aidx-recovery-pkce';
 let recoverySession;
 function showPanel(id){
- for(const name of ['login','recovery','change']) byId(name).hidden=name!==id;
- byId('reset-tab').textContent=id==='login'?'비밀번호 재설정':'로그인으로 돌아가기';
+ for(const name of ['login','recovery','change','magic']) byId(name).hidden=name!==id;
+ byId('reset-tab').textContent=id==='recovery'||id==='change'?'로그인으로 돌아가기':'비밀번호 재설정';
+ byId('magic-tab').textContent=id==='magic'?'비밀번호로 로그인':'이메일 링크로 로그인';
  status.textContent='';
 }
 byId('reset-tab').onclick=()=>{
- if(form.hidden) showPanel('login');
+ if(!byId('recovery').hidden||!byId('change').hidden) showPanel('login');
  else {byId('recovery-email').value=byId('email').value;showPanel('recovery');}
 };
 const encode64=array=>btoa(String.fromCharCode(...array)).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');
@@ -147,8 +153,48 @@ onSubmit('change',async()=>{
  showPanel('login');
  status.textContent='비밀번호를 변경했습니다. 새 비밀번호로 로그인해 주세요.';
 });
+
+const magicStore='aidx-magic-link-pkce';
+byId('magic-tab').onclick=()=>{
+ if(!byId('magic').hidden){showPanel('login');return;}
+ byId('magic-email').value=byId('email').value||byId('recovery-email').value;
+ showPanel('magic');
+};
+onSubmit('magic',async()=>{
+ const verifier=encode64(crypto.getRandomValues(new Uint8Array(48)));
+ const challenge=encode64(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(verifier))));
+ localStorage.setItem(magicStore,JSON.stringify({verifier,expires:Date.now()+3600000}));
+ await call('/auth/v1/otp?redirect_to='+encodeURIComponent(location.origin+'/?email-login=1'),{
+  email:byId('magic-email').value.trim(),create_user:false,code_challenge:challenge,code_challenge_method:'s256'
+ });
+ status.textContent='로그인 링크를 요청했습니다. 이메일로 온 링크를 지금 사용 중인 브라우저에서 열어 주세요.';
+});
+async function exchangeMagic(code){
+ showPanel('magic');
+ try {
+  const pending=JSON.parse(localStorage.getItem(magicStore));
+  if(!code||!pending||pending.expires<Date.now()) throw new Error('로그인 링크를 처음 요청한 브라우저에서 열거나 새 링크를 받아 주세요.');
+  const session=await call('/auth/v1/token?grant_type=pkce',{auth_code:code,code_verifier:pending.verifier});
+  localStorage.removeItem(magicStore);
+  session.expires_at ??= Math.floor(Date.now()/1000)+session.expires_in;
+  await showWorkspace(session);
+ }catch(error){status.textContent=error.message;}
+}
+byId('magic-open').onclick=async()=>{
+ try{
+  const address=new URL(byId('magic-return').value);
+  byId('magic-return').value='';
+  await exchangeMagic(address.searchParams.get('code'));
+ }catch{status.textContent='메일 링크를 연 뒤 이동한 주소를 입력해 주세요.';}
+};
+
 (async()=>{
  const url=new URL(location.href);
+ if(url.searchParams.has('email-login')){
+  history.replaceState(null,'',location.pathname);
+  await exchangeMagic(url.searchParams.get('code'));
+  return;
+ }
  if(url.searchParams.has('code')||url.searchParams.has('recovery')){
   history.replaceState(null,'',location.pathname);
   await exchange(url.searchParams.get('code'));
