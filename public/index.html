@@ -6,6 +6,7 @@
 <title>AID 공동집필·협업 허브</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#f2f5fa;color:#1b2e5b;font:16px system-ui,sans-serif}main{max-width:420px;margin:10vh auto;padding:24px;background:#fff;border:1px solid #d9e1ef;border-radius:18px}h1{font-size:22px}label{display:block;margin:12px 0}input{width:100%;padding:10px;border:1px solid #8293b0;border-radius:8px;margin-top:6px}button{padding:10px 18px;border:0;border-radius:8px;background:#27417f;color:#fff;font:inherit}button:disabled{opacity:.6}#status{color:#9f1239;min-height:1.5em}
+[hidden]{display:none!important}details{margin-top:12px}#reset-tab,#reveal-next{background:#edf2fb;color:#27417f}
 </style>
 </head>
 <body>
@@ -15,9 +16,12 @@
 <label>이메일<input id="email" type="email" autocomplete="username" required></label>
 <label>비밀번호<input id="password" type="password" autocomplete="current-password" required></label>
 <button id="show-password" type="button" aria-pressed="false" style="background:#edf2fb;color:#27417f">비밀번호 표시</button>
-<p id="status" role="status" aria-live="polite"></p>
+
 <button id="login-button">로그인</button>
-</form></main>
+</form><p><button id="reset-tab" type="button">비밀번호 재설정</button></p>
+<form id="recovery" hidden><label>등록 이메일<input id="recovery-email" type="email" autocomplete="email" required></label><button>재설정 메일 보내기</button>
+<details><summary>메일 링크가 앱으로 돌아오지 않을 때</summary><p>링크를 연 뒤 주소창에 <code>?code=</code>가 보이면 그 주소를 같은 브라우저의 아래 칸에 붙여넣으세요.</p><label>이동한 주소<input type="url" id="reset-link"></label><button id="exchange" type="button">링크 확인</button></details></form>
+<form id="change" hidden><label>새 비밀번호<input id="next-password" type="password" autocomplete="new-password" minlength="8" required></label><label>새 비밀번호 확인<input id="again-password" type="password" autocomplete="new-password" minlength="8" required></label><button id="reveal-next" type="button">새 비밀번호 표시</button> <button>새 비밀번호 저장</button></form><p id="status" role="status" aria-live="polite"></p></main>
 <script>
 const config = {"url":"https://egwwmhmftixjmvrtivfm.supabase.co","key":"sb_publishable_zz7DgyaZayieo2vKGXhvrw_v6iHfLti"};
 const form = document.getElementById('login');
@@ -33,12 +37,12 @@ showPassword.onclick = () => {
     showPassword.textContent = visible ? '비밀번호 숨기기' : '비밀번호 표시';
 };
 
-async function call(path, body, token) {
+async function call(path, body, token, method = 'POST') {
     const headers = { apikey: config.key, 'Content-Type': 'application/json' };
     if (token) headers.Authorization = 'Bearer ' + token;
     let response;
     try {
-        response = await fetch(config.url + path, { method:'POST', headers, body:JSON.stringify(body) });
+        response = await fetch(config.url + path, { method, headers, body:JSON.stringify(body) });
     } catch {
         throw new Error('로그인 서버에 연결할 수 없습니다. 인터넷 연결을 확인한 뒤 다시 시도해 주세요.');
     }
@@ -82,15 +86,83 @@ form.addEventListener('submit', async event => {
         status.textContent = error.message;
     } finally { password.value = ''; if (password.type === 'text') showPassword.click(); button.disabled = false; }
 });
-(async () => {
-    try {
-        const session = JSON.parse(localStorage.getItem(storageKey));
-        if (!session || session.expires_at < Date.now() / 1000 + 60) return;
-        button.disabled = true;
-        await showWorkspace(session);
-    } catch { localStorage.removeItem(storageKey); }
-    finally { button.disabled = false; }
+
+const byId=id=>document.getElementById(id);
+const recoveryStore='aidx-recovery-pkce';
+let recoverySession;
+function showPanel(id){
+ for(const name of ['login','recovery','change']) byId(name).hidden=name!==id;
+ byId('reset-tab').textContent=id==='login'?'비밀번호 재설정':'로그인으로 돌아가기';
+ status.textContent='';
+}
+byId('reset-tab').onclick=()=>{
+ if(form.hidden) showPanel('login');
+ else {byId('recovery-email').value=byId('email').value;showPanel('recovery');}
+};
+const encode64=array=>btoa(String.fromCharCode(...array)).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');
+const onSubmit=(id,handler)=>byId(id).onsubmit=async e=>{
+ e.preventDefault();
+ const submit=e.submitter;
+ if(submit) submit.disabled=true;
+ try{await handler();}catch(error){status.textContent=error.message;}
+ finally{if(submit) submit.disabled=false;}
+};
+onSubmit('recovery',async()=>{
+ const verifier=encode64(crypto.getRandomValues(new Uint8Array(48)));
+ const challenge=encode64(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(verifier))));
+ localStorage.setItem(recoveryStore,JSON.stringify({verifier,expires:Date.now()+3600000}));
+ await call('/auth/v1/recover?redirect_to='+encodeURIComponent(location.origin+'/?recovery=1'),{
+  email:byId('recovery-email').value.trim(),code_challenge:challenge,code_challenge_method:'s256'
+ });
+ status.textContent='메일 요청을 접수했습니다. 재설정 메일의 링크를 지금 사용 중인 브라우저에서 열어 주세요.';
+});
+async function exchange(code){
+ showPanel('recovery');
+ try{
+  const pending=JSON.parse(localStorage.getItem(recoveryStore));
+  if(!code||!pending||pending.expires<Date.now()) throw new Error();
+  recoverySession=await call('/auth/v1/token?grant_type=pkce',{auth_code:code,code_verifier:pending.verifier});
+  localStorage.removeItem(recoveryStore);
+  showPanel('change');
+ }catch{status.textContent='재설정 링크를 확인하지 못했습니다. 이 브라우저에서 메일을 다시 요청해 주세요.';}
+}
+byId('exchange').onclick=async()=>{
+ try{const url=new URL(byId('reset-link').value);byId('reset-link').value='';await exchange(url.searchParams.get('code'));}
+ catch{status.textContent='메일 링크를 연 뒤 이동한 주소를 입력해 주세요.';}
+};
+byId('reveal-next').onclick=()=>{
+ const show=byId('next-password').type==='password';
+ for(const id of ['next-password','again-password']) byId(id).type=show?'text':'password';
+ byId('reveal-next').textContent=show?'새 비밀번호 숨기기':'새 비밀번호 표시';
+};
+onSubmit('change',async()=>{
+ if(!recoverySession) throw new Error('재설정 메일을 다시 요청해 주세요.');
+ const next=byId('next-password'),again=byId('again-password');
+ if(next.value!==again.value) throw new Error('새 비밀번호와 확인 입력이 서로 다릅니다.');
+ await call('/auth/v1/user',{password:next.value},recoverySession.access_token,'PUT');
+ recoverySession=null;
+ localStorage.removeItem(storageKey);
+ next.value=again.value='';
+ if(next.type==='text') byId('reveal-next').click();
+ showPanel('login');
+ status.textContent='비밀번호를 변경했습니다. 새 비밀번호로 로그인해 주세요.';
+});
+(async()=>{
+ const url=new URL(location.href);
+ if(url.searchParams.has('code')||url.searchParams.has('recovery')){
+  history.replaceState(null,'',location.pathname);
+  await exchange(url.searchParams.get('code'));
+  return;
+ }
+ try{
+  const session=JSON.parse(localStorage.getItem(storageKey));
+  if(!session||session.expires_at<Date.now()/1000+60) return;
+  button.disabled=true;
+  await showWorkspace(session);
+ }catch{localStorage.removeItem(storageKey);}
+ finally{button.disabled=false;}
 })();
+
 </script>
 </body>
 </html>
