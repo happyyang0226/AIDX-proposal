@@ -10,11 +10,12 @@
 </head>
 <body>
 <main><h1>AID 공동집필·협업 허브</h1>
-<p>승인된 업무용 계정으로 로그인해 주세요.</p>
+<p>공동 작업공간에 등록된 업무용 이메일과 이 앱의 Supabase 계정 비밀번호를 입력해 주세요.</p>
 <form id="login">
 <label>이메일<input id="email" type="email" autocomplete="username" required></label>
 <label>비밀번호<input id="password" type="password" autocomplete="current-password" required></label>
-<p id="status" role="status"></p>
+<button id="show-password" type="button" aria-pressed="false" style="background:#edf2fb;color:#27417f">비밀번호 표시</button>
+<p id="status" role="status" aria-live="polite"></p>
 <button id="login-button">로그인</button>
 </form></main>
 <script>
@@ -24,13 +25,34 @@ const status = document.getElementById('status');
 const button = document.getElementById('login-button');
 const password = document.getElementById('password');
 const storageKey = 'aid-hub-auth-v1';
+const showPassword = document.getElementById('show-password');
+showPassword.onclick = () => {
+    const visible = password.type === 'password';
+    password.type = visible ? 'text' : 'password';
+    showPassword.setAttribute('aria-pressed', String(visible));
+    showPassword.textContent = visible ? '비밀번호 숨기기' : '비밀번호 표시';
+};
 
 async function call(path, body, token) {
     const headers = { apikey: config.key, 'Content-Type': 'application/json' };
     if (token) headers.Authorization = 'Bearer ' + token;
-    const response = await fetch(config.url + path, { method:'POST', headers, body:JSON.stringify(body) });
-    if (!response.ok) throw new Error('로그인 정보 또는 작업공간 접근 권한을 확인해 주세요.');
-    return response.json();
+    let response;
+    try {
+        response = await fetch(config.url + path, { method:'POST', headers, body:JSON.stringify(body) });
+    } catch {
+        throw new Error('로그인 서버에 연결할 수 없습니다. 인터넷 연결을 확인한 뒤 다시 시도해 주세요.');
+    }
+    if (response.ok) return response.json();
+    const detail = await response.json().catch(() => ({}));
+    if (response.status === 429) throw new Error('로그인 요청이 많습니다. 잠시 후 다시 시도해 주세요.');
+    if (detail.error_code === 'invalid_credentials' || detail.code === 'invalid_credentials') {
+        throw new Error('이메일 또는 비밀번호가 일치하지 않습니다. 등록 이메일과 이 앱의 계정 비밀번호를 확인해 주세요.');
+    }
+    if (detail.error_code === 'email_not_confirmed' || detail.code === 'email_not_confirmed') {
+        throw new Error('이메일 인증이 필요합니다. 받은 편지함의 인증 메일을 확인해 주세요.');
+    }
+    if (path.includes('/rpc/')) throw new Error('인증 후 작업공간 권한을 확인하지 못했습니다. 다시 로그인해 주세요.');
+    throw new Error('로그인 요청을 처리하지 못했습니다. 잠시 후 다시 시도해 주세요.');
 }
 async function showWorkspace(session) {
     const key = await call('/rest/v1/rpc/aid_hub_delivery_key', {}, session.access_token);
@@ -58,7 +80,7 @@ form.addEventListener('submit', async event => {
         await showWorkspace(session);
     } catch (error) {
         status.textContent = error.message;
-    } finally { password.value = ''; button.disabled = false; }
+    } finally { password.value = ''; if (password.type === 'text') showPassword.click(); button.disabled = false; }
 });
 (async () => {
     try {
